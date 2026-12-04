@@ -32,7 +32,7 @@ settings must be checked; protect workflow modifications. The signing key is an 
 factor, not a proof against a compromised main, reviewer, runner or both stolen secrets. Host remains shared UID.
 
 ## Transaction and recovery
-Receiver serializes with V1's flock. Stages both source/public build copies beside their live directories.
+Receiver serializes with V1's flock. Stages both source/public build copies outside the checkout and document root on the same respective filesystems.
 Records pending.json before changing live paths. Publishes hashed asset union, fast-forwards source, refreshes
 route/view cache, validates mirror and checks HTTPS login, denied private paths, and actual referenced asset bytes.
 Ordinary failure attempts reset --keep and restoration of both old asset directories and caches.
@@ -42,7 +42,7 @@ and asset state, and use a separate manual recovery checkpoint. Directory rename
 a globally atomic transaction; brief partial availability is possible. No production failure injection.
 Consumed authorization nonces persist; replay is denied. Re-run creates a fresh signed authorization.
 Receipts and retained assets are bounded operational maintenance items, not auto-pruned.
-V1 must not run while V2 has unresolved recovery state; keep V2 disabled during manual V1 recovery.
+V1 must not run while V2 has unresolved recovery state; keep V2 disabled during manual V1 recovery. Its per-file allowlist will not accept arbitrary V2 releases or reverse a fast-forward. Retaining V1 means retaining the known handler and prior recovery procedure, not guaranteeing V1 can deploy a newer V2 commit.
 
 ## Acceptance
 PR CI validates synthetic real Git transactions, signatures and archive policy. PHP/HTTP calls in synthetic

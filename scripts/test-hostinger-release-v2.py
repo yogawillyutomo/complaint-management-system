@@ -131,6 +131,29 @@ class ReleaseTests(unittest.TestCase):
             self.deploy(env[:-1] + bytes([env[-1] ^ 1]))
         with self.assertRaises(r.Hold):
             self.deploy(env.replace(b"CMS_RELEASE_V2", b"CMS_RELEASE_V3", 1))
+        header, signature, archive = env.split(b"\n", 2)
+        forged = base64.b64encode(b"invalid-signature")
+        with self.assertRaises(r.Hold):
+            self.deploy(header + b"\n" + forged + b"\n" + archive)
+        self.assert_baseline()
+
+    def test_failed_rollback_keeps_recovery_journal(self):
+        with patch.object(self.receiver, "smoke"), patch.object(self.receiver, "refresh",
+                side_effect=[r.Hold("synthetic failure"), r.Hold("synthetic rollback failure")]):
+            with self.assertRaisesRegex(r.Hold, "rollback failure"):
+                self.receiver.deploy(self.target, io.BytesIO(self.envelope()))
+        self.assertTrue(self.receiver.journal.exists())
+        with self.assertRaisesRegex(r.Hold, "pending recovery"):
+            self.deploy(self.envelope())
+
+    def test_hashed_asset_collision(self):
+        conflict = self.new.copy()
+        conflict["assets/app-old.css"] = b"different contents"
+        r.write_tree(self.home / "collision", conflict)
+        archive = self.home / "collision.tar"
+        r.pack(self.home / "collision", archive)
+        with self.assertRaisesRegex(r.Hold, "collision"):
+            self.deploy(self.envelope(archive=archive.read_bytes()))
         self.assert_baseline()
 
     def test_expired(self):
@@ -148,7 +171,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_archive_traversal_and_links(self):
         for name, typ in [("../escape.php", tarfile.REGTYPE), ("assets/x.js", tarfile.SYMTYPE),
-                          ("assets/x.php", tarfile.REGTYPE)]:
+                          ("assets/x.php", tarfile.REGTYPE), ("assets/x.php.js", tarfile.REGTYPE)]:
             buf = io.BytesIO()
             with tarfile.open(fileobj=buf, mode="w") as tf:
                 entry = tarfile.TarInfo(name)

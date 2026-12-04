@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cms-hostinger-pilot-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  group: cms-hostinger-v2-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
   cancel-in-progress: false
 
 jobs:
@@ -91,6 +91,9 @@ jobs:
       vars.CMS_RELEASE_V2_ENABLED == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
     needs: build
+    concurrency:
+      group: cms-hostinger-pilot-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production

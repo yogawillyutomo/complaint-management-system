@@ -24,7 +24,7 @@ MAX_ARCHIVE = 50 * 1024 * 1024
 MAX_TREE = 100 * 1024 * 1024
 MAX_FILES = 1024
 SHA = re.compile(r"[0-9a-f]{40}")
-ASSET = re.compile(r"assets/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,180}\.(?:css|js|mjs|png|jpe?g|webp|avif|gif|ico|svg|woff2?|ttf|otf|eot)", re.I)
+ASSET = re.compile(r"assets/[A-Za-z0-9_-][A-Za-z0-9_-]{0,180}\.(?:css|js|mjs|png|jpe?g|webp|avif|gif|ico|svg|woff2?|ttf|otf|eot)", re.I)
 SOURCE = re.compile(r"(?:app|resources|routes|tests|lang|docs)/[A-Za-z0-9_.@/-]+")
 SUPPORT = {".github/workflows/deploy-hostinger-v2.yml", "scripts/hostinger-release-v2.py",
            "scripts/test-hostinger-release-v2.py", "docs/deployment/HOSTINGER_V2.md"}
@@ -203,10 +203,10 @@ class Receiver:
             require(status in ("A", "M", "D") and
                     (SOURCE.fullmatch(path) or path in SUPPORT) and
                     all(x not in ("", ".", "..") and not x.startswith(".") for x in path.split("/")[1:]),
-                    "changes outside V2 scope: " + path)
+                    "changes outside V2 scope")
             for ref in ([old] if status == "D" else [target] if status == "A" else [old, target]):
                 entry = self.git("ls-tree", ref, "--", path)
-                require(entry.startswith(b"100644 blob "), "unexpected git file mode: " + path)
+                require(entry.startswith(b"100644 blob "), "unexpected git file mode")
 
     def refresh(self, route_cached):
         run(["php", "artisan", "route:clear"], self.app)
@@ -309,8 +309,13 @@ class Receiver:
                     return
                 route_cached = any((self.app / "bootstrap/cache").glob("routes*.php"))
                 live = [self.app / "public/build", self.web / "build"]
-                stages = [Path(tempfile.mkdtemp(prefix=".cms-v2-", dir=p.parent)) for p in live]
+                parents = [self.app.parent, self.web.parent]
+                require(all(directory(p) and p.stat().st_dev == d.parent.stat().st_dev
+                            for p, d in zip(parents, live)), "staging filesystem mismatch")
+                stages = []
                 try:
+                    for parent in parents:
+                        stages.append(Path(tempfile.mkdtemp(prefix=".cms-v2-", dir=parent)))
                     for s in stages:
                         write_tree(s / "new", combined)
                         require(filemap(s / "new") == combined, "staged asset mismatch")
@@ -328,6 +333,7 @@ class Receiver:
                         p.rename(s / "old")
                         (s / "new").rename(p)
                         sync_dir(p.parent)
+                        sync_dir(s)
                     self.git("merge", "--ff-only", "--no-edit", target)
                     self.refresh(route_cached)
                     require(self.preflight() == target and self.mirror() == combined, "post-deploy verification failed")
@@ -341,6 +347,7 @@ class Receiver:
                                     p.rename(s / "failed-new")
                                 (s / "old").rename(p)
                                 sync_dir(p.parent)
+                                sync_dir(s)
                         self.refresh(route_cached)
                         require(self.preflight() == old and self.mirror() == prior, "rollback integrity failed")
                         self.smoke(prior)
