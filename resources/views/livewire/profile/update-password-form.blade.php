@@ -11,30 +11,55 @@ new class extends Component
     public string $current_password = '';
     public string $password = '';
     public string $password_confirmation = '';
+    public bool $passwordUpdated = false;
 
     /**
      * Update the password for the currently authenticated user.
      */
     public function updatePassword(): void
     {
+        $this->passwordUpdated = false;
+
         try {
             $validated = $this->validate([
                 'current_password' => ['required', 'string', 'current_password'],
                 'password' => ['required', 'string', Password::defaults(), 'confirmed'],
+            ], [
+                'current_password.current_password' => __('Current password is incorrect.'),
+                'password.confirmed' => __('Password confirmation does not match.'),
             ]);
         } catch (ValidationException $e) {
             $this->reset('current_password', 'password', 'password_confirmation');
 
+            $this->dispatch('toast', type: 'error', message: $e->validator->errors()->first());
+
             throw $e;
         }
 
-        Auth::user()->update([
-            'password' => Hash::make($validated['password']),
-        ]);
+        try {
+            $saved = Auth::user()->update([
+                'password' => Hash::make($validated['password']),
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
 
-        $this->reset('current_password', 'password', 'password_confirmation');
+            $saved = false;
+        } finally {
+            $this->reset('current_password', 'password', 'password_confirmation');
+        }
 
+        if (! $saved) {
+            $message = __('Unable to confirm the password change. Please try again.');
+
+            $this->addError('password', $message);
+            $this->dispatch('toast', type: 'error', message: $message);
+
+            return;
+        }
+
+        $this->passwordUpdated = true;
         $this->dispatch('password-updated');
+        $this->dispatch('toast', type: 'success', message: __('Password changed successfully.'));
     }
 }; ?>
 
@@ -69,11 +94,16 @@ new class extends Component
         </div>
 
         <div class="flex items-center gap-4">
-            <x-primary-button>{{ __('Save') }}</x-primary-button>
+            <x-primary-button wire:loading.attr="disabled" wire:target="updatePassword">
+                <span wire:loading.remove wire:target="updatePassword">{{ __('Save') }}</span>
+                <span wire:loading wire:target="updatePassword">{{ __('Saving...') }}</span>
+            </x-primary-button>
 
-            <x-action-message class="me-3" on="password-updated">
-                {{ __('Saved.') }}
-            </x-action-message>
+            @if ($passwordUpdated)
+                <p role="status" class="text-sm font-medium text-green-600">
+                    {{ __('Password changed successfully.') }}
+                </p>
+            @endif
         </div>
     </form>
 </section>
