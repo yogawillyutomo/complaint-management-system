@@ -68,7 +68,7 @@ changes="$(git diff --name-status --no-renames "$old" "$target")"
 while IFS=$'\t' read -r status path; do
     [[ -n "$status" ]] || continue
     case "$status:$path" in
-        M:resources/views/layouts/app.blade.php|M:resources/views/profile.blade.php|M:tests/Feature/ProfileTest.php|A:scripts/hostinger-deploy-pilot.sh|A:.github/workflows/deploy-hostinger.yml|A:docs/deployment/HOSTINGER_PILOT.md) ;;
+        M:resources/views/layouts/app.blade.php|M:resources/views/profile.blade.php|M:tests/Feature/ProfileTest.php|M:resources/views/livewire/profile/update-password-form.blade.php|M:tests/Feature/Auth/PasswordUpdateTest.php|M:scripts/hostinger-deploy-pilot.sh|A:scripts/hostinger-deploy-pilot.sh|A:.github/workflows/deploy-hostinger.yml|A:docs/deployment/HOSTINGER_PILOT.md) ;;
         *) stop "Changes outside pilot scope; manual release review required" ;;
     esac
     entry="$(git ls-tree "$target" -- "$path")"
