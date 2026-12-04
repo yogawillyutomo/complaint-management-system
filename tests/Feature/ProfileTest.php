@@ -21,6 +21,10 @@ class ProfileTest extends TestCase
             ->assertOk()
             ->assertSeeVolt('profile.update-profile-information-form')
             ->assertSeeVolt('profile.update-password-form')
+            ->assertSee('href="'.route('profile').'"', false)
+            ->assertSee('href="'.route('profile').'#update-password"', false)
+            ->assertSee('id="update-password"', false)
+            ->assertSee('Change Password')
             ->assertSeeVolt('profile.delete-user-form');
     }
 

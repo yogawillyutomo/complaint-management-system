@@ -104,7 +104,7 @@
                 <div>
 
                     <h2 class="text-2xl font-bold text-slate2-900">
-                        Dashboard
+                        {{ request()->routeIs('profile') ? 'Profile' : 'Dashboard' }}
                     </h2>
 
                     <p class="text-sm text-slate2-600">
@@ -178,7 +178,7 @@
                             <div class="p-2">
 
                                 <a
-                                    href="#"
+                                    href="{{ route('profile') }}"
                                     class="flex items-center gap-3 px-4 py-3 rounded-2xl hover:bg-surface-100 transition">
 
                                     <x-heroicon-o-user class="w-5 h-5 text-slate2-500" />
@@ -190,13 +190,13 @@
                                 </a>
 
                                 <a
-                                    href="#"
+                                    href="{{ route('profile') }}#update-password"
                                     class="flex items-center gap-3 px-4 py-3 rounded-2xl hover:bg-surface-100 transition">
 
                                     <x-heroicon-o-cog-6-tooth class="w-5 h-5 text-slate2-500" />
 
                                     <span class="text-sm font-medium">
-                                        Settings
+                                        Change Password
                                     </span>
 
                                 </a>
