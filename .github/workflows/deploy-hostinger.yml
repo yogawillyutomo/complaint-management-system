@@ -1,0 +1,83 @@
+name: Deploy Hostinger (pilot)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/hostinger-deploy-pilot.sh'
+      - '.github/workflows/deploy-hostinger.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cms-hostinger-pilot-${{ github.event_name == 'workflow_dispatch' && 'production' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate syntax and command allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/hostinger-deploy-pilot.sh
+          test "$(SSH_ORIGINAL_COMMAND=cms-deploy-probe bash scripts/hostinger-deploy-pilot.sh)" = CMS_DEPLOY_PROBE_OK
+          for bad in whoami 'cms-deploy ; whoami' 'cms-deploy' 'cms-deploy invalid' 'cms-deploy-status extra'; do
+            code=0
+            SSH_ORIGINAL_COMMAND="$bad" bash scripts/hostinger-deploy-pilot.sh || code=$?
+            test "$code" = 126
+          done
+  ci-gate:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require successful Tests push run for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f event=push -f status=success \
+            | jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              'any(.workflow_runs[]; .head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success" and .head_repository.full_name == $repo)' > /dev/null
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Deploy exact CI-approved commit via restricted SSH
+        shell: bash
+        env:
+          DEPLOY_KEY: ${{ secrets.HOSTINGER_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+          HOST: ${{ vars.HOSTINGER_HOST }}
+          PORT: ${{ vars.HOSTINGER_PORT }}
+          USER: ${{ vars.HOSTINGER_USER }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_KEY"
+          test -n "$KNOWN_HOSTS"
+          [[ "$HOST" =~ ^[a-zA-Z0-9.-]+$ && "$PORT" =~ ^[0-9]+$ && "$USER" =~ ^[a-zA-Z0-9_-]+$ ]]
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -f -- "$d/key" "$d/known_hosts"; rmdir "$d"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$d/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          unset DEPLOY_KEY KNOWN_HOSTS
+          ssh -T -i "$d/key" -p "$PORT" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ClearAllForwardings=yes \
+            "$USER@$HOST" "cms-deploy $GITHUB_SHA"
