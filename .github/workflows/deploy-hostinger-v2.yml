@@ -1,0 +1,142 @@
+name: Hostinger Release V2
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/hostinger-release-v2.py'
+      - 'scripts/test-hostinger-release-v2.py'
+      - '.github/workflows/deploy-hostinger-v2.yml'
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cms-hostinger-v2-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: |
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      artifact: ${{ steps.target.outputs.artifact }}
+    steps:
+      - name: Select and verify exact release commit
+        id: target
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$SHA"
+            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs" \
+              -f head_sha="$SHA" -f event=push -f status=success \
+              | jq -e --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" \
+                'any(.workflow_runs[]; .head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success" and .head_repository.full_name == $repo)' >/dev/null
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact=cms-v2-$SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          persist-credentials: false
+      - name: Test release receiver and archive policy
+        run: |
+          python3 -m py_compile scripts/hostinger-release-v2.py
+          python3 scripts/test-hostinger-release-v2.py
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: 8.3
+          coverage: none
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Build from exact commit without production credentials
+        run: |
+          composer install --prefer-dist --no-interaction --no-progress
+          npm ci
+          npm run build
+          python3 scripts/hostinger-release-v2.py pack public/build "$RUNNER_TEMP/release.tar"
+          sha256sum "$RUNNER_TEMP/release.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.target.outputs.artifact }}
+          path: ${{ runner.temp }}/release.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  deploy:
+    if: |
+      vars.CMS_RELEASE_V2_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+    needs: build
+    concurrency:
+      group: cms-hostinger-pilot-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/cms-release
+      - name: Sign exact approved SHA and send artifact
+        shell: bash
+        env:
+          TARGET: ${{ needs.build.outputs.sha }}
+          DEPLOY_KEY: ${{ secrets.HOSTINGER_DEPLOY_KEY }}
+          SIGNING_KEY: ${{ secrets.HOSTINGER_RELEASE_SIGNING_KEY }}
+          KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+          HOST: ${{ vars.HOSTINGER_HOST }}
+          PORT: ${{ vars.HOSTINGER_PORT }}
+          USER: ${{ vars.HOSTINGER_USER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$TARGET"
+          [[ "$HOST" =~ ^[a-zA-Z0-9.-]+$ && "$PORT" =~ ^[0-9]+$ && "$USER" =~ ^[a-zA-Z0-9_-]+$ ]]
+          test -n "$DEPLOY_KEY" && test -n "$SIGNING_KEY" && test -n "$KNOWN_HOSTS"
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -f -- "$d/key" "$d/signing" "$d/known_hosts" "$d/header" "$d/signature"; rmdir "$d"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$d/key"
+          printf '%s\n' "$SIGNING_KEY" > "$d/signing"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          unset DEPLOY_KEY SIGNING_KEY KNOWN_HOSTS
+          archive="$RUNNER_TEMP/cms-release/release.tar"
+          test -f "$archive" && test ! -L "$archive"
+          checksum="$(sha256sum "$archive" | cut -d' ' -f1)"
+          now="$(date +%s)"
+          nonce="$(openssl rand -hex 16)"
+          printf 'CMS_RELEASE_V2 %s %s %s %s %s %s\n' "$GITHUB_REPOSITORY" "$TARGET" "$checksum" "$now" "$((now+600))" "$nonce" > "$d/header"
+          openssl dgst -sha256 -sign "$d/signing" -out "$d/signature" "$d/header"
+          { cat "$d/header"; base64 -w0 "$d/signature"; printf '\n'; cat "$archive"; } |
+            ssh -T -i "$d/key" -p "$PORT" -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" \
+              -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ClearAllForwardings=yes \
+              "$USER@$HOST" "cms-release-v2 $TARGET"
